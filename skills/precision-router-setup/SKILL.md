@@ -47,6 +47,23 @@ Read `../../src/config.ts` for the current validation rules and
   Project fields override global fields; arrays and objects replace rather
   than merge. Flag project overrides that would hide a global change.
 
+### OpenAI sign-in and billing
+
+On Pi versions that offer **Sign in with ChatGPT** for `openai` (including
+1.10.0), that sign-in uses the user's ChatGPT plan. An API key on the same
+provider uses API billing. `openai-codex` uses the Codex service and the plan's
+Codex limits when signed in with ChatGPT. Don't assume the quotas are separate.
+
+Neither `pi --list-models` nor a “stored” login tells you which method was used.
+Don't infer billing from the provider ID. If it matters to the choice and the
+user hasn't said, ask whether they signed in with ChatGPT or used an API key.
+Never inspect credentials to decide.
+
+If a saved `openai-codex` model is unavailable but discovery lists the same ID
+under `openai`, offer that switch for approval. If the user already signed in
+with ChatGPT on `openai`, they don't need a Codex login to use that model there.
+Offer `/login openai-codex` only if they want to keep using Codex.
+
 ### When a config already exists
 
 Treat reruns as updates, not fresh setup. Read both config layers before proposing
