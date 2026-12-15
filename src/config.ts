@@ -27,11 +27,12 @@ export const defaults: Config = {
 };
 export const modelKey = (model: { provider: string; id: string }) =>
   `${model.provider}/${model.id}`;
+export const agentDir = () =>
+  process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
 export function loadConfig(cwd: string): Config {
-  const globalDir =
-    process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   let config: unknown = defaults;
-  const globalPath = join(globalDir, "pi-precision-router.json");
+  const globalPath = join(agentDir(), "pi-precision-router.json");
   for (const path of [
     globalPath,
     join(cwd, ".pi", "pi-precision-router.json"),

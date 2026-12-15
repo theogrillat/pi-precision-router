@@ -65,6 +65,24 @@ Routing starts enabled. Manual model selection does not pause routing.
 
 Feedback commands override `notifyDecisions` for the current session without changing your config or pausing routing. A new session or extension reload restores the config default.
 
+### Pause a provider
+
+If you're close to your Claude limit and your roster contains only Anthropic and OpenAI, pause Anthropic to route only to OpenAI:
+
+```text
+/precision-router pause anthropic 5h
+/precision-router pauses
+/precision-router resume anthropic
+```
+
+The first command pauses every `anthropic` model for five hours. Use a positive whole number with `s`, `m`, `h`, or `d`. The second lists active pauses and local reset times. The third ends a pause early. Pauses apply across projects and restarts, separately from your config, in `~/.pi/agent/pi-precision-router-pauses/` (or under `PI_CODING_AGENT_DIR`). `openai` and `openai-codex` are separate providers.
+
+While routing is on, a provider HTTP 429 or a recognized failed usage-limit response pauses that provider automatically. The router uses `Retry-After` or a recognized reset time, otherwise five minutes. For example, a failed Claude response saying `You've used 86%% of your weekly limit • resets Dec 21, 10pm (Europe/Paris)` pauses Anthropic until that Paris time. The router doesn't poll quotas or act on percentages in successful replies. Detection depends on the errors Pi exposes; some transports don't report HTTP headers.
+
+Pauses filter model choices starting with the next step. They don't retry a failed request, cancel Pi's own retries, or block manual use. If the active provider is paused and classification fails, the router uses the first eligible model in config order, mapping the current effort label if configured or the first label otherwise. **If no eligible model remains, the router warns and leaves Pi's current model unchanged.** Pi may still send the request to that model.
+
+### Configuration
+
 There are no built-in model choices. Your config defines:
 
 | Field             | Purpose                                                              |
@@ -93,11 +111,11 @@ On Pi 1.10.0, to use Pi's classifier registry instead of direct HTTP, add this f
 }
 ```
 
-Pi handles provider authentication. The router ignores `jevModel` in this mode. Choose a registered classifier that returns probabilities for all three choice questions (model, effort, benefit). If it fails or is unavailable, the router keeps your settings and never retries via direct HTTP. Project configs cannot set `classifier`. Remove the field to restore direct Jev routing.
+Pi handles provider authentication. The router ignores `jevModel` in this mode. Choose a registered classifier that returns probabilities for all three choice questions (model, effort, benefit). If it fails or is unavailable, the router never retries via direct HTTP. Project configs cannot set `classifier`. Remove the field to restore direct Jev routing.
 
 ## 🔍 How it works
 
-Before each agent step, the router sends the classifier a routing request and applies the chosen model and effort without confidence thresholds. Only configured, available models can be selected. Missing configuration, invalid responses, or a classifier timeout leave your current settings unchanged.
+Before each agent step, the router sends the classifier a routing request and applies the chosen model and effort without confidence thresholds. Only configured, available, unpaused models can be selected. Missing configuration leaves your current settings unchanged. Invalid responses and classifier timeouts do too, except for the paused-provider fallback above.
 
 The router checks every available candidate's effort map before sending any excerpts. An unsupported mapping skips routing for that step. For example, Pi 1.10.0 supports `low` through `xhigh` on GPT-6.3 Astra with both OpenAI providers, but not `off`.
 

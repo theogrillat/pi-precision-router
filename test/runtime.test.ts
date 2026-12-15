@@ -15,6 +15,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import router from "../src/index.ts";
+import { activePauses } from "../src/pauses.ts";
 import { fixtureConfig } from "./fixtures.ts";
 
 const opus = getModel("anthropic", "claude-opus-5-5")!;
@@ -82,7 +83,7 @@ async function harness(t: any, available = [opus, astra]) {
   process.env = {
     ...previousEnv,
     TYPESAFE_API_KEY: "test-key",
-    PI_CODING_AGENT_DIR: "/nonexistent/precision-router-test",
+    PI_CODING_AGENT_DIR: join(cwd, "agent"),
   };
   t.after(() => {
     process.env = previousEnv;
@@ -137,6 +138,134 @@ async function harness(t: any, available = [opus, astra]) {
       commands.get("precision-router").handler(value, ctx),
   };
 }
+
+test("manual pauses cover a whole provider across sessions until resumed or expired", async (t) => {
+  const h = await harness(t, [opus, astra, sol]);
+  let now = Date.parse("2026-12-15T12:00Z");
+  t.mock.method(Date, "now", () => now);
+  const path = join(h.ctx.cwd, ".pi", "pi-precision-router.json");
+  const saved = readFileSync(path, "utf8");
+  await h.command("pause openai-codex 5h");
+  await h.emit("session_start");
+  await h.command("pauses");
+  assert.match(h.warnings.at(-1)!, /openai-codex paused until/);
+  h.respond((body) => answer(body, "anthropic/claude-opus-5-5", "hold"));
+  await h.emit("turn_start");
+  assert.deepEqual(Object.keys(h.requests[0].questions.model.criteria), [
+    "anthropic/claude-opus-5-5",
+  ]);
+  assert.deepEqual(Object.keys(h.requests[0].questions.benefit.criteria), [
+    "hold",
+  ]);
+  assert.equal(h.requests[0].state.model_profiles.length, 1);
+  await h.command("pause anthropic 1h");
+  await h.emit("turn_start");
+  assert.equal(h.requests.length, 1);
+  assert.match(h.warnings.at(-1)!, /no unpaused models/);
+  assert.deepEqual(h.settings(), [opus.id, "medium"]);
+  await h.command("resume anthropic");
+  assert.deepEqual([...activePauses().keys()], ["openai-codex"]);
+  now += 5 * 3600_000;
+  h.respond((body) => answer(body));
+  await h.emit("turn_start");
+  assert.deepEqual(h.settings(), [astra.id, "medium"]);
+  assert.equal(h.requests[1].state.model_profiles.length, 3);
+  assert.equal(readFileSync(path, "utf8"), saved);
+});
+
+test("only failed usage messages pause Claude until the reported Paris reset", async (t) => {
+  const openai = { ...astra, provider: "openai" };
+  const h = await harness(t, [opus, openai]);
+  const config = structuredClone(fixtureConfig);
+  config.models[1].provider = "openai";
+  writeFileSync(
+    join(h.ctx.cwd, ".pi", "pi-precision-router.json"),
+    JSON.stringify(config),
+  );
+  t.mock.method(Date, "now", () => Date.parse("2026-12-15T12:00Z"));
+  const message = {
+    role: "assistant",
+    provider: "anthropic",
+    stopReason: "error",
+    errorMessage:
+      "Error: You've used 86%% of your weekly limit • resets Dec 21, 10pm (Europe/Paris)",
+  };
+  await h.emit("message_end", { message: { ...message, stopReason: "stop" } });
+  await h.emit("message_end", {
+    message: { ...message, errorMessage: "context limit exceeded" },
+  });
+  assert.equal(activePauses().size, 0);
+  await h.emit("message_end", { message });
+  assert.equal(
+    activePauses().get("anthropic"),
+    Date.parse("2026-12-21T21:00Z"),
+  );
+  h.respond((body) => answer(body, `openai/${astra.id}`));
+  await h.emit("turn_start");
+  assert.deepEqual(Object.keys(h.requests[0].questions.model.criteria), [
+    `openai/${astra.id}`,
+  ]);
+  assert.equal(h.ctx.model.provider, "openai");
+});
+
+test("429 honors Retry-After, ignores other HTTP failures and keeps longer pauses", async (t) => {
+  const h = await harness(t);
+  const now = Date.parse("2026-12-15T12:00Z");
+  t.mock.method(Date, "now", () => now);
+  const response = (status: number, retry?: string) =>
+    h.emit("after_provider_response", {
+      status,
+      headers: { "retry-after": retry },
+    });
+  await response(500);
+  await h.command("off");
+  await response(429);
+  assert.equal(activePauses().size, 0);
+  await h.command("on");
+  await response(429, "45");
+  await h.emit("message_end", {
+    message: {
+      role: "assistant",
+      provider: "anthropic",
+      stopReason: "error",
+      errorMessage: "429 rate_limit_error",
+    },
+  });
+  assert.equal(activePauses().get("anthropic"), now + 45_000);
+  await response(429, new Date(now + 600_000).toUTCString());
+  assert.equal(activePauses().get("anthropic"), now + 600_000);
+  await h.command("resume anthropic");
+  await response(429, "bad header");
+  assert.equal(activePauses().get("anthropic"), now + 300_000);
+  await h.command("pause anthropic 5h");
+  await response(429, "120");
+  assert.equal(activePauses().get("anthropic"), now + 5 * 3600_000);
+  await h.emit("turn_start");
+  assert.deepEqual(h.settings(), [astra.id, "medium"]);
+});
+
+test("invalid provider and duration don't change routing", async (t) => {
+  const h = await harness(t);
+  for (const command of [
+    "pause anthropic 0h",
+    "pause anthropic",
+    "pause unknown 5h",
+    "pause anthropic -1h",
+  ]) {
+    await h.command(command);
+    assert.match(h.warnings.at(-1)!, /usage:|not in router config/);
+  }
+  assert.equal(activePauses().size, 0);
+});
+
+test("classifier failure cannot keep the active provider when paused and an alternative exists", async (t) => {
+  const h = await harness(t);
+  await h.command("pause anthropic 1h");
+  h.respond((body) => answer(body, "anthropic/claude-opus-5-5"));
+  await h.emit("turn_start");
+  assert.deepEqual(h.settings(), [astra.id, "high"]);
+  assert.match(h.warnings.at(-1)!, /fallback: openai-codex/);
+});
 
 test("native routing uses Pi auth and never falls back to HTTP", async (t) => {
   const h = await harness(t);
