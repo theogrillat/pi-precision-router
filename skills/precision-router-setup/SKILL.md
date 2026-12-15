@@ -27,7 +27,7 @@ Read `../../src/config.ts` for the current validation rules and
 - CLI discovery reflects a new process. If session-only custom providers or
   credentials are involved, ask the user to confirm availability in their
   current session rather than claiming the lists are identical.
-- Check whether `TYPESAFE_API_KEY` is nonblank without printing its value:
+- For direct Jev routing only, check whether `TYPESAFE_API_KEY` is nonblank without printing its value:
 
   ```sh
   node -e 'console.log(process.env.TYPESAFE_API_KEY?.trim() ? "TYPESAFE_API_KEY: set" : "TYPESAFE_API_KEY: missing")'
@@ -93,7 +93,7 @@ existing descriptions unless the user wants them changed. Avoid claims that
 preferences enforce a hard budget or quality guarantee.
 
 Mention before approval: routing sends excerpts of requests, tool results, and
-system/project instructions to TypeSafe. Ask whether this is acceptable along
+system/project instructions to the classifier provider (TypeSafe by default). Ask whether this is acceptable along
 with the proposed config, not in a separate lengthy privacy interview.
 
 ## 3. Build the proposal
@@ -115,6 +115,8 @@ with the proposed config, not in a separate lengthy privacy interview.
   check used in `../../src/index.ts`. Use custom-provider metadata when relevant,
   not a different built-in model with a similar name. If you cannot inspect it,
   ask the user to confirm the levels Pi offers for that model; do not guess.
+- For GPT-6.3 Astra (`gpt-6.3-astra`) on Pi 1.10.0, prefer `low`, `medium`,
+  `high`, `xhigh` on OpenAI or OpenAI Codex. Do not map to `off`.
 - Map every effort label explicitly for each model. Allowed targets are `off`,
   `minimal`, `low`, `medium`, `high`, `xhigh`, and must be supported by that model.
   Never use `max`. Map all labels to `off` for non-reasoning models. Reusing a
@@ -122,7 +124,10 @@ with the proposed config, not in a separate lengthy privacy interview.
 - Use 1–24 unique provider/model pairs and 1–12 effort labels. Labels must match
   `^[a-z][a-z0-9_-]{0,31}$` and not be Object prototype names. Descriptions must
   be nonblank and at most 2,000 characters; preferences at most 4,000.
-- Omit `apiKey` and `apiKeyEnv` entirely. Authentication is environment-only.
+- Omit `apiKey` and `apiKeyEnv` entirely. Direct Jev uses the environment.
+  For Pi-managed auth, set `classifier` only in global config with an approved
+  provider and id (e.g. `{"provider":"typesafe","id":"jev-latest"}`). This
+  replaces direct HTTP and ignores `jevModel`. Never change providers silently.
   Keep `jevModel` at its default `jev-latest` and `notifyDecisions` false unless
   the user requests otherwise. Preserve valid existing optional settings.
 
@@ -149,7 +154,7 @@ Finish with the saved path, chosen models, and any remaining prerequisite.
 Configuration is reread on each turn; an installed extension/skill may need
 `/reload`, while a newly exported key requires restarting Pi. Suggest
 `/precision-router on` if routing is paused. Offer `/precision-router feedback on`
-for an optional user-approved live check; subsequent routed turns make TypeSafe
+for an optional user-approved live check; subsequent routed turns make classifier
 requests. `/precision-router feedback off` hides feedback again. These commands
 override `notifyDecisions` for the session without changing the saved config.
 Do not start another agent session or send a test prompt automatically.

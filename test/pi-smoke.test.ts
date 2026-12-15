@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Type, type AssistantMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import {

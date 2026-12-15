@@ -138,6 +138,49 @@ async function harness(t: any, available = [opus, astra]) {
   };
 }
 
+test("native routing uses Pi auth and never falls back to HTTP", async (t) => {
+  const h = await harness(t);
+  delete process.env.TYPESAFE_API_KEY;
+  process.env.PI_CODING_AGENT_DIR = h.ctx.cwd;
+  const classifier = { provider: "custom", id: "judge" };
+  writeFileSync(
+    join(h.ctx.cwd, "pi-precision-router.json"),
+    JSON.stringify({ classifier }),
+  );
+  await h.emit("turn_start");
+  assert.match(h.warnings.at(-1)!, /does not support native classifiers/);
+  assert.deepEqual(h.settings(), ["claude-opus-5-5", "high"]);
+  let calls = 0;
+  Object.assign(h.ctx.modelRegistry, {
+    findOfType: (...args: string[]) => {
+      assert.deepEqual(args, ["classifier", "custom", "judge"]);
+      return classifier;
+    },
+    classify: async (model: unknown, body: any, options: any) => {
+      assert.equal(model, classifier);
+      assert.ok(options.signal instanceof AbortSignal);
+      assert.equal(body.state.current_request, "Explain the design");
+      assert.deepEqual(Object.keys(body.questions), [
+        "model",
+        "effort",
+        "benefit",
+      ]);
+      calls++;
+      return calls === 1
+        ? { stopReason: "stop", ...answer(body) }
+        : { stopReason: "error", ...answer(body, "anthropic/claude-opus-5-5") };
+    },
+  });
+  await h.emit("turn_start");
+  assert.deepEqual(h.settings(), ["gpt-6-astra", "medium"]);
+  process.env.TYPESAFE_API_KEY = "test-key";
+  await h.emit("turn_start");
+  assert.equal(calls, 2);
+  assert.match(h.warnings.at(-1)!, /Pi classifier: error/);
+  assert.deepEqual(h.settings(), ["gpt-6-astra", "medium"]);
+  assert.equal(h.requests.length, 0);
+});
+
 test("routes each model step with one three-question request and recent tool evidence", async (t) => {
   const h = await harness(t);
   await h.emit("turn_start");
@@ -629,6 +672,7 @@ test("unsupported configured native effort cannot switch model or silently remap
   h.respond((body) => answer(body, undefined, "hold", "low"));
   await h.emit("turn_start");
   assert.deepEqual(h.settings(), ["claude-opus-5-5", "high"]);
+  assert.equal(h.requests.length, 0);
   assert.match(h.warnings.at(-1)!, /mapping low → off is unsupported/);
 });
 
