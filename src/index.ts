@@ -5,6 +5,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { loadConfig, modelKey } from "./config.ts";
 import { mappedEffort } from "./effort.ts";
+import { retryDeadline, usageFailure } from "./limits.ts";
+import { activePauses, pauseCommand, pauseOnLimit } from "./pauses.ts";
 import { buildRequest, evaluate, excerpt, parseDecision, text } from "./jev.ts";
 
 export default function precisionRouter(pi: ExtensionAPI): void {
@@ -60,10 +62,46 @@ export default function precisionRouter(pi: ExtensionAPI): void {
   pi.on("thinking_level_select", (_event, ctx) => {
     status(ctx);
   });
+  const limited = (ctx: ExtensionContext, provider: string, reset?: number) => {
+    try {
+      const message = pauseOnLimit(provider, ctx.cwd, reset);
+      if (message && ctx.hasUI)
+        ctx.ui.notify(`precision-router: usage limit · ${message}`, "warning");
+    } catch (error) {
+      warn(ctx, `could not pause ${provider}: ${String(error)}`);
+    }
+  };
+  pi.on("after_provider_response", (event, ctx) => {
+    if (!enabled || event.status !== 429 || !ctx.model) return;
+    const reset = retryDeadline(event.headers["retry-after"], Date.now());
+    limited(ctx, ctx.model.provider, reset);
+  });
+  pi.on("message_end", ({ message }, ctx) => {
+    if (
+      !enabled ||
+      message.role !== "assistant" ||
+      message.stopReason !== "error"
+    )
+      return;
+    const failure = usageFailure(message.errorMessage ?? "", Date.now());
+    if (failure) limited(ctx, message.provider, failure.reset);
+  });
   pi.registerCommand("precision-router", {
-    description: "Precision routing on|off or feedback on|off",
+    description:
+      "Precision routing on|off, feedback on|off, pause <provider> 5h, resume <provider>, pauses",
     handler: async (args, ctx) => {
       const value = args.trim();
+      if (/^(pause|resume|pauses)\b/.test(value)) {
+        try {
+          const message = pauseCommand(value, ctx.cwd);
+          if (value !== "pauses") invalidate();
+          if (ctx.hasUI) ctx.ui.notify(`precision-router: ${message}`, "info");
+        } catch (error) {
+          if (ctx.hasUI)
+            ctx.ui.notify(`precision-router: ${String(error)}`, "warning");
+        }
+        return;
+      }
       const feedback = /^feedback\s+(on|off)$/.exec(value);
       if (feedback) {
         feedbackOverride = feedback[1] === "on";
@@ -77,7 +115,7 @@ export default function precisionRouter(pi: ExtensionAPI): void {
       if (value !== "on" && value !== "off") {
         warn(
           ctx,
-          "usage: /precision-router on|off or /precision-router feedback on|off",
+          "usage: /precision-router on|off, feedback on|off, pause <provider> 5h, resume <provider>, pauses",
         );
         return;
       }
@@ -112,7 +150,9 @@ export default function precisionRouter(pi: ExtensionAPI): void {
       const config = loadConfig(ctx.cwd);
       notifyDecisions = config.notifyDecisions;
       const available = ctx.modelRegistry.getAvailable();
-      const profiles = config.models.filter((profile) => {
+      const pauses = activePauses();
+      const candidates = config.models.filter((p) => !pauses.has(p.provider));
+      const profiles = candidates.filter((profile) => {
         const model = available.find(
           (item) => modelKey(item) === modelKey(profile),
         );
@@ -122,12 +162,17 @@ export default function precisionRouter(pi: ExtensionAPI): void {
           mappedEffort(label, profile.effortMap, supported, modelKey(profile));
         return true;
       });
-      const missing = config.models.filter(
+      const missing = candidates.filter(
         (profile) => !profiles.includes(profile),
       );
       if (missing.length)
         warn(ctx, `unavailable: ${missing.map(modelKey).join(", ")}`);
-      if (!profiles.length) throw new Error("no configured models available");
+      if (!profiles.length)
+        throw new Error(
+          candidates.length < config.models.length
+            ? "no unpaused models available; keeping current settings"
+            : "no configured models available",
+        );
       const request = buildRequest(
         ctx,
         config,
@@ -140,33 +185,61 @@ export default function precisionRouter(pi: ExtensionAPI): void {
           reject(signal.reason ?? new Error("routing aborted"));
         signal.addEventListener("abort", abortHandler, { once: true });
       });
-      const raw = await Promise.race([
-        evaluate(request, ctx.modelRegistry, config.classifier, signal),
-        aborted,
-      ]);
-      signal.throwIfAborted();
+      let decision: ReturnType<typeof parseDecision> | undefined;
+      try {
+        const raw = await Promise.race([
+          evaluate(request, ctx.modelRegistry, config.classifier, signal),
+          aborted,
+        ]);
+        signal.throwIfAborted();
+        decision = parseDecision(raw, request);
+      } catch (error) {
+        if (!pauses.has(previousModel.provider)) throw error;
+        reason = `classifier failed (${error instanceof Error ? error.message : "unknown error"}); avoiding paused ${previousModel.provider}`;
+      }
+      clearTimeout(timer);
       if (
+        ctx.signal?.aborted ||
         epoch !== generation ||
         !enabled ||
         ctx.model !== previousModel ||
         pi.getThinkingLevel() !== previousEffort
       )
         return;
-      const decision = parseDecision(raw, request);
-      const proposed = decision.model.choice;
-      proposal = `${proposed} · ${decision.effort.choice} (confidence model ${decision.model.confidence.toFixed(2)}, effort ${decision.effort.confidence.toFixed(2)}) · benefit: ${decision.benefit.choice} (${decision.benefit.confidence.toFixed(2)})`;
-      reason =
-        proposed === modelKey(previousModel)
-          ? "top model already active"
-          : "following top model choice; benefit is advisory";
+      // Another Pi session may have paused the proposed provider meanwhile.
+      const latest = activePauses();
+      const eligible = profiles.filter((p) => !latest.has(p.provider));
+      const selected = eligible.find(
+        (p) => modelKey(p) === decision?.model.choice,
+      );
+      if (!selected && !latest.has(previousModel.provider))
+        throw new Error(
+          "selected provider is paused; keeping current settings",
+        );
+      const profile = selected ?? eligible[0];
+      if (!profile)
+        throw new Error(
+          "no unpaused models available; keeping current settings",
+        );
+      const proposed = modelKey(profile);
       const effective = available.find((model) => modelKey(model) === proposed);
       if (!effective) throw new Error("selected model unavailable");
-      const requestedEffort = decision.effort.choice;
-      const profile = profiles.find(
-        (profile) => modelKey(profile) === proposed,
-      );
-      if (!profile)
-        throw new Error("Selected model is outside the configured roster");
+      let requestedEffort: string;
+      if (decision && selected) {
+        requestedEffort = decision.effort.choice;
+        proposal = `${proposed} · ${requestedEffort} (confidence model ${decision.model.confidence.toFixed(2)}, effort ${decision.effort.confidence.toFixed(2)}) · benefit: ${decision.benefit.choice} (${decision.benefit.confidence.toFixed(2)})`;
+        reason =
+          proposed === modelKey(previousModel)
+            ? "top model already active"
+            : "following top model choice; benefit is advisory";
+      } else {
+        if (decision) reason = "selected provider was paused while routing";
+        requestedEffort = Object.hasOwn(config.efforts, previousEffort)
+          ? previousEffort
+          : Object.keys(config.efforts)[0];
+        proposal = `fallback: ${proposed} · ${requestedEffort}`;
+        warn(ctx, `${reason}; ${proposal}`);
+      }
       const effort = mappedEffort(
         requestedEffort,
         profile.effortMap,
@@ -174,12 +247,10 @@ export default function precisionRouter(pi: ExtensionAPI): void {
       );
       if (effort !== requestedEffort)
         reason += `; effort adapted ${requestedEffort} → ${effort}`;
-      signal.throwIfAborted();
-      clearTimeout(timer);
       if (effective !== previousModel && !(await pi.setModel(effective)))
         throw new Error("model switch rejected");
       if (
-        signal.aborted ||
+        ctx.signal?.aborted ||
         epoch !== generation ||
         !enabled ||
         !ctx.model ||

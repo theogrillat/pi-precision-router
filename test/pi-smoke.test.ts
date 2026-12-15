@@ -92,6 +92,7 @@ test("real Pi requests switch at the upcoming boundary across tool rounds, then 
     },
   );
   let calls = 0;
+  let candidates: string[] = [];
   t.mock.method(
     globalThis,
     "fetch",
@@ -99,7 +100,10 @@ test("real Pi requests switch at the upcoming boundary across tool rounds, then 
       const body = JSON.parse(String(init?.body));
       calls++;
       const chosen =
-        calls === 1 ? "openai-codex/gpt-6-astra" : "anthropic/claude-opus-5-5";
+        calls === 1 || calls === 4
+          ? "openai-codex/gpt-6-astra"
+          : "anthropic/claude-opus-5-5";
+      candidates = Object.keys(body.questions.model.criteria);
       const selections: Record<string, string> = {
         model: chosen,
         effort: calls === 1 ? "medium" : "high",
@@ -177,4 +181,10 @@ test("real Pi requests switch at the upcoming boundary across tool rounds, then 
     { model: "claude-opus-5-5", effort: "high" },
     { model: "claude-opus-5-5", effort: "high" },
   ]);
+
+  await session.prompt("/precision-router pause anthropic 5h");
+  await session.prompt("Check the next step.");
+  assert.equal(calls, 4);
+  assert.deepEqual(candidates, [`openai-codex/${astra.id}`]);
+  assert.deepEqual(sent[3], { model: astra.id, effort: "high" });
 });
