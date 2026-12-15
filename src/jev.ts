@@ -60,23 +60,23 @@ export function buildRequest(
       current_request: request ? excerpt(request.text, 2000) : activeRequest,
       recent_context: messages.slice(-8),
       active_instructions: excerpt(ctx.getSystemPrompt(), 8000),
-      model_profiles: profiles,
+      model_profiles: profiles.map((profile) => ({ ...profile })),
       preferences: config.preferences,
       current: { model: ctx.model ? modelKey(ctx.model) : null, effort },
     },
     questions: {
       model: {
-        type: "choice",
+        type: "choice" as const,
         instructions: `${policy} Which concrete candidate best fits this next step?`,
         criteria,
       },
       effort: {
-        type: "choice",
+        type: "choice" as const,
         instructions: `${policy} Independently of model selection, choose the configured effort whose description best fits this next step. Favor more effort only when likely quality gain warrants slowdown. The top effort choice is always applied regardless of confidence, using the selected model's explicit configured native effort mapping.`,
         criteria: config.efforts,
       },
       benefit: {
-        type: "choice",
+        type: "choice" as const,
         instructions: `${policy} Independently compare alternatives with current model using the same state. Which model-specific switching benefit is strongest? Do not refer to another question\'s answer; choose hold for close or uncertain calls.`,
         criteria: benefits,
       },
@@ -131,11 +131,46 @@ export function parseDecision(raw: unknown, request: Request) {
     benefit: parseChoice(answers.benefit, request.questions.benefit.criteria),
   };
 }
+// Pi 0.87.1 has no classifier API. Keep the host's own types on newer Pi.
+type Registry = ExtensionContext["modelRegistry"];
+type RoutingRegistry = "classify" extends keyof Registry
+  ? Registry
+  : Registry & {
+      findOfType?(type: "classifier", provider: string, id: string): unknown;
+      classify?(
+        model: unknown,
+        context: Pick<Request, "state" | "questions">,
+        options: { signal: AbortSignal },
+      ): Promise<{ stopReason: string }>;
+    };
+
 export async function evaluate(
   request: Request,
-  apiKey: string,
+  registry: RoutingRegistry,
+  classifier: Config["classifier"],
   signal: AbortSignal,
 ): Promise<unknown> {
+  if (classifier) {
+    if (!registry.findOfType || !registry.classify)
+      throw new Error("This Pi version does not support native classifiers");
+    const model = registry.findOfType(
+      "classifier",
+      classifier.provider,
+      classifier.id,
+    );
+    if (!model) throw new Error("Configured Pi classifier unavailable");
+    const { state, questions } = request;
+    const result = await registry.classify(
+      model,
+      { state, questions },
+      { signal },
+    );
+    if (result.stopReason !== "stop")
+      throw new Error(`Pi classifier: ${result.stopReason}`);
+    return result;
+  }
+  const apiKey = process.env.TYPESAFE_API_KEY?.trim();
+  if (!apiKey) throw new Error("set TYPESAFE_API_KEY environment variable");
   const response = await fetch("https://api.typesafe.ai/v1/systemone", {
     method: "POST",
     headers: {

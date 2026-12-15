@@ -16,6 +16,9 @@ concurrency:
 
 jobs:
   check:
+    strategy:
+      matrix:
+        pi: ["0.87.1", "1.10.0"]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -27,6 +30,12 @@ jobs:
           node-version: 22.x
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install minimum supported Pi
+        if: matrix.pi == '0.87.1'
+        run: >-
+          npm install --no-save --ignore-scripts --no-audit --no-fund
+          @earendil-works/pi-ai@${{ matrix.pi }}
+          @earendil-works/pi-coding-agent@${{ matrix.pi }}
       - name: Typecheck, format, and test
         run: npm run check
 

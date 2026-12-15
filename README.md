@@ -30,13 +30,13 @@ This extension asks TypeSafe Jev to choose a model and thinking level before eac
 
 ## 📦 Install
 
-Install the published [npm package](https://www.npmjs.com/package/pi-precision-router). Requires Pi 0.87.1+ and Node 22.19+.
+Install the published [npm package](https://www.npmjs.com/package/pi-precision-router). Requires Pi 0.87.1+ and Node 22.19+. CI covers Pi 0.87.1 and 1.10.0.
 
 ```sh
 pi install npm:pi-precision-router
 ```
 
-🔑 Export your TypeSafe API key, start Pi, then run the setup skill:
+🔑 For direct Jev routing (default), export your TypeSafe API key, start Pi, then run the setup skill:
 
 ```sh
 export TYPESAFE_API_KEY="your-api-key"
@@ -72,6 +72,7 @@ There are no built-in model choices. Your config defines:
 | `models`          | Provider, model ID, description, and `effortMap` for each candidate. |
 | `efforts`         | Effort labels and descriptions Jev chooses between.                  |
 | `preferences`     | Your routing priorities.                                             |
+| `classifier`      | Optional Pi-managed classifier (global config only).                 |
 | `jevModel`        | TypeSafe evaluator model; defaults to `jev-latest`.                  |
 | `notifyDecisions` | Show a notification for every routing attempt; defaults to `false`.  |
 
@@ -82,16 +83,30 @@ Each model's `effortMap` must cover every effort label and use thinking levels t
 
 ---
 
+## Optional: use Pi-managed authentication
+
+On Pi 1.10.0, to use Pi's classifier registry instead of direct HTTP, add this field to your **global** router config:
+
+```json
+{
+  "classifier": { "provider": "typesafe", "id": "jev-latest" }
+}
+```
+
+Pi handles provider authentication. The router ignores `jevModel` in this mode. Choose a registered classifier that returns probabilities for all three choice questions (model, effort, benefit). If it fails or is unavailable, the router keeps your settings and never retries via direct HTTP. Project configs cannot set `classifier`. Remove the field to restore direct Jev routing.
+
 ## 🔍 How it works
 
-Before each agent step, the router sends Jev a routing request and applies the chosen model and effort without confidence thresholds. Only configured, available models can be selected. Missing configuration, invalid responses, or a Jev timeout leave your current settings unchanged.
+Before each agent step, the router sends the classifier a routing request and applies the chosen model and effort without confidence thresholds. Only configured, available models can be selected. Missing configuration, invalid responses, or a classifier timeout leave your current settings unchanged.
 
-Jev requests have a two-second timeout and no retries. An already-started Pi model switch can take longer and cannot be cancelled by the extension.
+The router checks every available candidate's effort map before sending any excerpts. An unsupported mapping skips routing for that step. For example, Pi 1.10.0 supports `low` through `xhigh` on GPT-6.3 Astra with both OpenAI providers, but not `off`.
 
-Each routing request sends TypeSafe excerpts of your current request, recent messages (including tool results), system/project instructions, model descriptions, and preferences. Images and reasoning blocks are excluded.
+The router waits up to two seconds for a decision. An already-started Pi model switch can take longer and cannot be cancelled by the extension.
+
+Each routing request sends the classifier provider (TypeSafe by default) excerpts of your current request, recent messages (including tool results), system/project instructions, model descriptions, and preferences. Images and reasoning blocks are excluded.
 
 > [!WARNING]
-> **These excerpts may contain private code or instructions.** Use this extension only where sending that content to TypeSafe is acceptable.
+> **These excerpts may contain private code or instructions.** Use this extension only where sending that content to that provider is acceptable.
 
 <div align="center">
 

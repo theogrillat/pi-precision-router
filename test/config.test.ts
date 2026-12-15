@@ -55,6 +55,17 @@ test("loads arbitrary providers and effort labels, with explicit per-model mappi
   assert.deepEqual(loadConfig(root).efforts, { simple: "Single level" });
 });
 
+test("projects cannot redirect classifier requests", (t) => {
+  const { root, save } = setup(t);
+  save(config);
+  mkdirSync(join(root, ".pi"));
+  writeFileSync(
+    join(root, ".pi", "pi-precision-router.json"),
+    JSON.stringify({ classifier: { provider: "custom", id: "judge" } }),
+  );
+  assert.throws(() => loadConfig(root), /global router config/);
+});
+
 for (const [label, patch] of [
   [
     "missing mapping",
@@ -87,6 +98,7 @@ for (const [label, patch] of [
       ],
     },
   ],
+  ["invalid classifier", { classifier: { provider: "custom" } }],
   ["inline API key", { apiKey: "secret" }],
   ["configurable API key variable", { apiKeyEnv: "ANOTHER_KEY" }],
   ["empty effort roster", { efforts: {} }],

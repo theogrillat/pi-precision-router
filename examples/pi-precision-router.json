@@ -8,14 +8,14 @@
   },
   "models": [
     {
-      "provider": "your-provider",
-      "id": "your-reasoning-model",
+      "provider": "openai-codex",
+      "id": "gpt-6.3-astra",
       "description": "Describe this model's strengths, limitations and speed based on your experience.",
       "effortMap": {
         "low": "low",
         "medium": "medium",
         "high": "high",
-        "xhigh": "high"
+        "xhigh": "xhigh"
       }
     },
     {

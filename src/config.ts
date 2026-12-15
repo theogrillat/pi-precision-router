@@ -14,10 +14,12 @@ export interface Config {
   preferences: string;
   notifyDecisions: boolean;
   jevModel: string;
+  classifier?: { provider: string; id: string };
 }
 export const defaults: Config = {
   notifyDecisions: false,
   jevModel: "jev-latest",
+  classifier: undefined,
   preferences:
     "Prioritize correctness and scope adherence, then speed and clarity.",
   models: [],
@@ -29,8 +31,9 @@ export function loadConfig(cwd: string): Config {
   const globalDir =
     process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   let config: unknown = defaults;
+  const globalPath = join(globalDir, "pi-precision-router.json");
   for (const path of [
-    join(globalDir, "pi-precision-router.json"),
+    globalPath,
     join(cwd, ".pi", "pi-precision-router.json"),
   ]) {
     let raw: string;
@@ -53,9 +56,19 @@ export function loadConfig(cwd: string): Config {
       Object.keys(patch).some((key) => !Object.hasOwn(defaults, key))
     )
       throw new Error("Invalid router configuration");
+    if (path !== globalPath && Object.hasOwn(patch, "classifier"))
+      throw new Error("Set classifier only in the global router config");
     config = { ...(config as Config), ...patch };
   }
   const c = config as Config;
+  if (
+    c.classifier !== undefined &&
+    (!isRecord(c.classifier) ||
+      !validText(c.classifier.provider) ||
+      !validText(c.classifier.id) ||
+      Object.keys(c.classifier).length !== 2)
+  )
+    throw new Error("Invalid classifier: expected provider and id");
   if (typeof c.notifyDecisions !== "boolean")
     throw new Error("Invalid feedback configuration");
   if (

@@ -112,17 +112,22 @@ export default function precisionRouter(pi: ExtensionAPI): void {
       const config = loadConfig(ctx.cwd);
       notifyDecisions = config.notifyDecisions;
       const available = ctx.modelRegistry.getAvailable();
-      const profiles = config.models.filter((profile) =>
-        available.some((model) => modelKey(model) === modelKey(profile)),
-      );
+      const profiles = config.models.filter((profile) => {
+        const model = available.find(
+          (item) => modelKey(item) === modelKey(profile),
+        );
+        if (!model) return false;
+        const supported = getSupportedThinkingLevels(model);
+        for (const label of Object.keys(config.efforts))
+          mappedEffort(label, profile.effortMap, supported, modelKey(profile));
+        return true;
+      });
       const missing = config.models.filter(
         (profile) => !profiles.includes(profile),
       );
       if (missing.length)
         warn(ctx, `unavailable: ${missing.map(modelKey).join(", ")}`);
       if (!profiles.length) throw new Error("no configured models available");
-      const apiKey = process.env.TYPESAFE_API_KEY?.trim();
-      if (!apiKey) throw new Error("set TYPESAFE_API_KEY environment variable");
       const request = buildRequest(
         ctx,
         config,
@@ -136,7 +141,7 @@ export default function precisionRouter(pi: ExtensionAPI): void {
         signal.addEventListener("abort", abortHandler, { once: true });
       });
       const raw = await Promise.race([
-        evaluate(request, apiKey, signal),
+        evaluate(request, ctx.modelRegistry, config.classifier, signal),
         aborted,
       ]);
       signal.throwIfAborted();
