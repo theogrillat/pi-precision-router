@@ -80,6 +80,15 @@ test("real Pi requests switch at the upcoming boundary across tool rounds, then 
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
       };
+      if (round === 5 || round >= 7) {
+        message.content = [];
+        message.stopReason = "error";
+        message.errorMessage =
+          "You've hit your weekly limit · resets Dec 21, 10pm (Europe/Paris)";
+        stream.push({ type: "error", reason: "error", error: message });
+        stream.end();
+        return stream;
+      }
       queueMicrotask(() => {
         stream.push({
           type: "done",
@@ -187,4 +196,22 @@ test("real Pi requests switch at the upcoming boundary across tool rounds, then 
   assert.equal(calls, 4);
   assert.deepEqual(candidates, [`openai-codex/${astra.id}`]);
   assert.deepEqual(sent[3], { model: astra.id, effort: "high" });
+
+  await session.prompt("/precision-router resume anthropic");
+  await session.prompt("Recover this step.");
+  assert.deepEqual(
+    sent.slice(4).map((request) => request.model),
+    [opus.id, astra.id],
+  );
+  assert.equal(session.messages.at(-1)?.role, "assistant");
+  const recovered = session.messages.at(-1);
+  assert.ok(recovered?.role === "assistant" && recovered.stopReason === "stop");
+
+  // If both providers fail, stop rather than cycling back to Claude.
+  await session.prompt("/precision-router resume anthropic");
+  await session.prompt("Both providers exhausted.");
+  assert.deepEqual(
+    sent.slice(6).map((request) => request.model),
+    [opus.id, astra.id],
+  );
 });
