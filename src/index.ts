@@ -15,6 +15,9 @@ export default function precisionRouter(pi: ExtensionAPI): void {
   let generation = 0;
   let active: AbortController | undefined;
   let activeRequest = "";
+  const failed = new Set<string>();
+  let rateLimited: string | undefined;
+  let retryModel: string | undefined;
   const warned = new Set<string>();
   const warn = (ctx: ExtensionContext, text: string) => {
     if (ctx.hasUI && !warned.has(text)) {
@@ -36,6 +39,9 @@ export default function precisionRouter(pi: ExtensionAPI): void {
   };
   pi.on("session_start", (_event, ctx) => {
     invalidate();
+    failed.clear();
+    rateLimited = undefined;
+    retryModel = undefined;
     enabled = true;
     feedbackOverride = undefined;
     activeRequest = "";
@@ -73,6 +79,7 @@ export default function precisionRouter(pi: ExtensionAPI): void {
   };
   pi.on("after_provider_response", (event, ctx) => {
     if (!enabled || event.status !== 429 || !ctx.model) return;
+    rateLimited = ctx.model.provider;
     const reset = retryDeadline(event.headers["retry-after"], Date.now());
     limited(ctx, ctx.model.provider, reset);
   });
@@ -85,6 +92,82 @@ export default function precisionRouter(pi: ExtensionAPI): void {
       return;
     const failure = usageFailure(message.errorMessage ?? "", Date.now());
     if (failure) limited(ctx, message.provider, failure.reset);
+  });
+  pi.on("agent_settled", () => {
+    failed.clear();
+    rateLimited = undefined;
+    retryModel = undefined;
+  });
+  pi.on("agent_before_settle", async (event, ctx) => {
+    if (!enabled || event.outcome !== "error" || event.continue) return;
+    const entry = event.context.contextEntries.findLast(
+      (e) => e.messages.length > 0,
+    );
+    if (entry?.sourceEntry.type !== "message") return;
+    const message = entry.messages[0];
+    if (
+      message.role !== "assistant" ||
+      message.stopReason !== "error" ||
+      message.provider !== ctx.model?.provider ||
+      (rateLimited !== message.provider &&
+        !usageFailure(message.errorMessage ?? "", Date.now()))
+    )
+      return;
+
+    // Pi has finished its own retries. Never revisit a failed provider
+    // during this run, even if its shared pause expires.
+    failed.add(message.provider);
+    try {
+      const config = loadConfig(ctx.cwd);
+      const pauses = activePauses();
+      const available = ctx.modelRegistry.getAvailable();
+      const profile = config.models.find(
+        (p) =>
+          !failed.has(p.provider) &&
+          !pauses.has(p.provider) &&
+          available.some((m) => modelKey(m) === modelKey(p)),
+      );
+      const next =
+        profile && available.find((m) => modelKey(m) === modelKey(profile));
+      if (!next || !profile) {
+        warn(ctx, "no alternative provider available; stopping");
+        return;
+      }
+      const level = pi.getThinkingLevel();
+      const effort = mappedEffort(
+        Object.hasOwn(config.efforts, level)
+          ? level
+          : Object.keys(config.efforts)[0],
+        profile.effortMap,
+        getSupportedThinkingLevels(next),
+      );
+      const epoch = generation;
+      if (!(await pi.setModel(next))) throw new Error("model switch rejected");
+      if (epoch !== generation || !enabled) return;
+      pi.setThinkingLevel(
+        effort as Parameters<ExtensionAPI["setThinkingLevel"]>[0],
+      );
+      retryModel = modelKey(next);
+      if (ctx.hasUI)
+        ctx.ui.notify(
+          `precision-router: retrying with ${modelKey(next)}`,
+          "info",
+        );
+      // Omit just the failed attempt, retaining prior tool results and input.
+      return {
+        entries: [
+          ...event.entries,
+          {
+            type: "context_edit" as const,
+            targetId: entry.sourceEntry.id,
+            replacement: null,
+          },
+        ],
+        continue: true,
+      };
+    } catch (error) {
+      warn(ctx, `failover stopped: ${String(error)}`);
+    }
   });
   pi.registerCommand("precision-router", {
     description:
@@ -125,7 +208,16 @@ export default function precisionRouter(pi: ExtensionAPI): void {
     },
   });
   pi.on("turn_start", async (_event, ctx) => {
+    rateLimited = undefined;
+    const retry = retryModel;
+    retryModel = undefined;
     if (!enabled || !ctx.model) return;
+    // Keep the selected fallback for this request, then resume normal routing.
+    if (
+      retry === modelKey(ctx.model) &&
+      !activePauses().has(ctx.model.provider)
+    )
+      return;
     invalidate();
     const epoch = generation;
     const controller = new AbortController();
@@ -151,7 +243,9 @@ export default function precisionRouter(pi: ExtensionAPI): void {
       notifyDecisions = config.notifyDecisions;
       const available = ctx.modelRegistry.getAvailable();
       const pauses = activePauses();
-      const candidates = config.models.filter((p) => !pauses.has(p.provider));
+      const candidates = config.models.filter(
+        (p) => !pauses.has(p.provider) && !failed.has(p.provider),
+      );
       const profiles = candidates.filter((profile) => {
         const model = available.find(
           (item) => modelKey(item) === modelKey(profile),
